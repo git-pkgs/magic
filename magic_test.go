@@ -1,6 +1,7 @@
 package magic
 
 import (
+	"bytes"
 	"sync"
 	"testing"
 )
@@ -59,6 +60,38 @@ func TestDetectPrefix(t *testing.T) {
 			input: append([]byte{'a', 0, 'b'}, make([]byte, sniffLength)...),
 			expect: Result{
 				Kind: KindBinary,
+			},
+		},
+		{
+			name:  "binary heuristic at sniff boundary",
+			input: append([]byte{'a', 0, 'b'}, make([]byte, sniffLength-3)...),
+			expect: Result{
+				Kind: KindBinary,
+			},
+		},
+		{
+			name:  "long control byte before truncated UTF-8",
+			input: append(bytes.Repeat([]byte{'0'}, sniffLength-3), '\a', '0', 0xd7),
+			expect: Result{
+				Kind:   KindBinary,
+				Reason: ReasonNeedMore,
+			},
+		},
+		{
+			name:  "long control byte without NUL",
+			input: append(bytes.Repeat([]byte{'0'}, sniffLength), '\a'),
+			expect: Result{
+				Kind:   KindBinary,
+				Reason: ReasonNeedMore,
+			},
+		},
+		{
+			name:  "long UTF-16 control",
+			input: append([]byte("\xff\xfe"), bytes.Repeat([]byte{'a', 0, 7, 0}, sniffLength/4)...),
+			expect: Result{
+				Kind:     KindBinary,
+				Encoding: EncodingUTF16LE,
+				Reason:   ReasonNeedMore,
 			},
 		},
 	}
