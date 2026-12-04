@@ -147,6 +147,14 @@ func FuzzDetectPrefix(f *testing.F) {
 		if len(data) == 0 {
 			assertResult(t, first, Result{Kind: KindUnknown, Reason: ReasonNeedMore})
 		}
+		if first.Reason != ReasonNeedMore {
+			for _, suffix := range []string{"\xff", "\x00\xdc", "\x00"} {
+				complete := append(bytes.Clone(data), suffix...)
+				if got := Detect(complete); got != first {
+					t.Fatalf("final DetectPrefix = %#v, but Detect after %q = %#v", first, suffix, got)
+				}
+			}
+		}
 	})
 }
 
