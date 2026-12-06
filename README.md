@@ -107,6 +107,8 @@ Text accepts valid UTF-8 and BOM-marked UTF-16 or UTF-32. Tab, line feed, form f
 carriage return, and escape are the permitted C0 controls. Other C0 controls
 classify the input as binary. Invalid UTF-8 without a NUL is unknown with
 `ReasonInvalidText`; callers that need Latin-1 can apply their own fallback.
+For the same reason a prefix classified binary by its controls reports
+`ReasonNeedMore` unless it has no BOM and contains a NUL.
 
 A prefix ending inside a Unicode code point retains its encoding and reports
 `ReasonNeedMore`. Complete input must contain complete code points. Invalid

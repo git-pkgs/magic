@@ -2,6 +2,8 @@
 // content.
 package magic
 
+import "bytes"
+
 // Kind is the broad content class.
 type Kind string
 
@@ -158,18 +160,18 @@ func detect(data []byte, options Options) Result {
 		}
 	}
 
-	if options.Prefix && (binaryNeedsMore || prefixResultCanChange(result, len(data))) {
+	if options.Prefix && (binaryNeedsMore || prefixResultCanChange(result, data)) {
 		result.Reason = ReasonNeedMore
 	}
 
 	return result
 }
 
-func prefixResultCanChange(result Result, inputLength int) bool {
-	if result.Kind == KindBinary {
-		// Fixed-offset binary signatures are final once the sniff window is
-		// present. Incomplete PHAR validation is handled before this function.
-		return inputLength < sniffLength
+func prefixResultCanChange(result Result, data []byte) bool {
+	if result.Kind == KindBinary && len(data) >= sniffLength {
+		// A NUL in input without a BOM keeps it binary whatever follows. Other
+		// controls, or a BOM, leave room for later bytes to make it invalid text.
+		return result.Encoding != "" || bytes.IndexByte(data, 0) < 0
 	}
 	return true
 }
