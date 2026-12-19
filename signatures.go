@@ -35,6 +35,13 @@ const (
 	machOFatArchLimit = 40
 	classHeaderLen    = 10
 	classMinMajor     = 45
+
+	// An ADBc magic is followed by a compression algorithm byte and a level
+	// byte. adbMaxAlgorithm is the highest algorithm apk-tools defines: none,
+	// deflate or zstd.
+	adbMagicLen      = 4
+	adbCompressedLen = 6
+	adbMaxAlgorithm  = 2
 )
 
 var htmlSignatures = [...]string{
@@ -104,6 +111,8 @@ func binaryFormatState(data []byte) (format, mime string, needMore bool) {
 		return FormatAR, mimeAR, false
 	case peHeader(data):
 		return FormatPE, mimePE, false
+	case adbHeader(data):
+		return FormatADB, mimeADB, false
 	case validTARHeader(data):
 		return FormatTAR, mimeTAR, false
 	default:
@@ -115,6 +124,23 @@ func binaryFormatState(data []byte) (format, mime string, needMore bool) {
 		default:
 			return "", "", false
 		}
+	}
+}
+
+// adbHeader matches the outer headers apk-tools' adb_decompress accepts.
+// ADB. starts an uncompressed stream whatever schema follows. ADBd starts a
+// deflate stream. ADBc is followed by a known algorithm byte then a level.
+func adbHeader(data []byte) bool {
+	if len(data) < adbMagicLen || !hasPrefix(data, "ADB") {
+		return false
+	}
+	switch data[adbMagicLen-1] {
+	case '.', 'd':
+		return true
+	case 'c':
+		return len(data) >= adbCompressedLen && data[adbMagicLen] <= adbMaxAlgorithm
+	default:
+		return false
 	}
 }
 

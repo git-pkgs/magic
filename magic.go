@@ -68,6 +68,7 @@ const (
 	FormatPE         = "pe"
 	FormatWASM       = "wasm"
 	FormatAR         = "ar"
+	FormatADB        = "adb"
 )
 
 const (
@@ -94,6 +95,7 @@ const (
 	mimePE        = "application/vnd.microsoft.portable-executable"
 	mimeWASM      = "application/wasm"
 	mimeAR        = "application/x-archive"
+	mimeADB       = "application/octet-stream"
 )
 
 // Encoding values reported in Result.Encoding.

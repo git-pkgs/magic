@@ -47,6 +47,13 @@ func TestBinaryFormatRegistry(t *testing.T) {
 		{name: "ar archive", input: []byte("!<arch>\n"), format: FormatAR, mime: mimeAR},
 		{name: "PE executable", input: makePE(0x40), format: FormatPE, mime: mimePE},
 		{name: "PE at sniff boundary", input: makePE(sniffLength - peSignatureLen), format: FormatPE, mime: mimePE},
+		{name: "ADB uncompressed index", input: []byte("ADB.indx\x01\x00\x00\x00"), format: FormatADB, mime: mimeADB},
+		{name: "ADB unknown schema", input: []byte("ADB.zzzz"), format: FormatADB, mime: mimeADB},
+		{name: "ADB deflate", input: []byte("ADBd"), format: FormatADB, mime: mimeADB},
+		{name: "ADB deflate package", input: []byte(adbDeflatePackage), format: FormatADB, mime: mimeADB},
+		{name: "ADB explicit none", input: []byte("ADBc\x00\x01"), format: FormatADB, mime: mimeADB},
+		{name: "ADB explicit deflate", input: []byte("ADBc\x01\x09"), format: FormatADB, mime: mimeADB},
+		{name: "ADB explicit zstd", input: []byte("ADBc\x02\x16"), format: FormatADB, mime: mimeADB},
 	}
 
 	for _, test := range tests {
@@ -122,6 +129,9 @@ func TestTruncatedBinarySignaturesDoNotMatch(t *testing.T) {
 		{name: "Mach-O 64 LE", signature: []byte("\xcf\xfa\xed\xfe"), format: FormatMachO},
 		{name: "WASM module", signature: []byte("\x00asm"), format: FormatWASM},
 		{name: "ar archive", signature: []byte("!<arch>\n"), format: FormatAR},
+		{name: "ADB uncompressed", signature: []byte("ADB."), format: FormatADB},
+		{name: "ADB deflate", signature: []byte("ADBd"), format: FormatADB},
+		{name: "ADB explicit compression", signature: []byte("ADBc\x02\x03"), format: FormatADB},
 	}
 
 	for _, test := range tests {
@@ -137,6 +147,60 @@ func TestTruncatedBinarySignaturesDoNotMatch(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// adbDeflatePackage is the first 16 bytes of OpenWrt's unzip-6.0-r9.apk, an
+// APK v3 package.
+const adbDeflatePackage = "ADBd\xec\xbd\x0b\x78\x14\x45\xb6\x00\xdc\x3d\x8f\x64"
+
+func TestADBHeaders(t *testing.T) {
+	t.Parallel()
+
+	for _, input := range []string{"ADB.", "ADBd", "ADBc\x00\x00", "ADBc\x02\xff", adbDeflatePackage} {
+		got := DetectPrefix([]byte(input))
+		assertResult(t, got, Result{Kind: KindBinary, MIME: mimeADB, Format: FormatADB})
+	}
+
+	for _, input := range []string{"A", "AD", "ADB", "ADBc", "ADBc\x00", "ADBc\x01", "ADBc\x02"} {
+		if got := DetectPrefix([]byte(input)); got.Reason != ReasonNeedMore || got.Format == FormatADB {
+			t.Errorf("DetectPrefix(%q) = %#v, want need-more without ADB", input, got)
+		}
+		if got := Detect([]byte(input)); got.Format == FormatADB {
+			t.Errorf("Detect(%q) matched truncated ADB: %#v", input, got)
+		}
+	}
+
+	for _, input := range []string{
+		"ADBx",
+		"ADB\x00",
+		"ADC.",
+		"ABBd",
+		"BDBc\x01\x01",
+		"adb.",
+		"Adbd",
+		"ADBC\x01\x01",
+		"ADBc\x03\x01",
+		"ADBc\xff\x01",
+		"ADBc\x03",
+		" ADB.indx",
+		"\x00ADBd",
+		"xxADBc\x01\x01",
+	} {
+		if got := Detect([]byte(input)); got.Format == FormatADB {
+			t.Errorf("Detect(%q) = %#v, want non-ADB", input, got)
+		}
+		if got := DetectPrefix([]byte(input)); got.Format == FormatADB {
+			t.Errorf("DetectPrefix(%q) = %#v, want non-ADB", input, got)
+		}
+	}
+
+	// APK v2 packages are gzip streams and Android packages are ZIP archives.
+	if got := Detect([]byte("\x1f\x8b\x08\x00")); got.Format != FormatGZIP {
+		t.Errorf("APK v2 = %#v, want gzip", got)
+	}
+	if got := Detect([]byte("PK\x03\x04AndroidManifest.xml")); got.Format != FormatZIP {
+		t.Errorf("Android APK = %#v, want zip", got)
 	}
 }
 
