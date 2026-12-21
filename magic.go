@@ -68,6 +68,7 @@ const (
 	FormatPE         = "pe"
 	FormatWASM       = "wasm"
 	FormatAR         = "ar"
+	FormatADB        = "adb"
 )
 
 const (
@@ -94,6 +95,7 @@ const (
 	mimePE        = "application/vnd.microsoft.portable-executable"
 	mimeWASM      = "application/wasm"
 	mimeAR        = "application/x-archive"
+	mimeADB       = "application/octet-stream"
 )
 
 // Encoding values reported in Result.Encoding.
@@ -136,11 +138,15 @@ func DetectWithOptions(data []byte, options Options) Result {
 func detect(data []byte, options Options) Result {
 	format, mime, binaryNeedsMore := binaryFormatState(data)
 	if format != "" {
-		return Result{
+		result := Result{
 			Kind:   KindBinary,
 			MIME:   mime,
 			Format: format,
 		}
+		if options.Prefix && binaryNeedsMore {
+			result.Reason = ReasonNeedMore
+		}
+		return result
 	}
 
 	format, mime = textFormat(data)

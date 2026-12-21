@@ -1,6 +1,7 @@
 package magic
 
 import (
+	"archive/tar"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -32,6 +33,11 @@ func FuzzDetect(f *testing.F) {
 		[]byte("\x89PNG\r\n\x1a\n"),
 		[]byte("\xff\xd8\xff"),
 		[]byte("GIF89a"),
+		[]byte("ADB.indx"),
+		[]byte("ADBd"),
+		[]byte("ADBc\x02\x03"),
+		[]byte("ADBc\x03\x03"),
+		makeNamedTAR(f, "ADB.md", tar.FormatUSTAR),
 		[]byte("<html>"),
 		[]byte("<?xml version=\"1.0\"?>"),
 		[]byte("<svg>"),
@@ -84,8 +90,16 @@ func FuzzDetect(f *testing.F) {
 			}
 		}
 
-		if binary != "" && prefix != first {
-			t.Fatalf("terminal binary signature changed for prefix: %#v, complete: %#v", prefix, first)
+		if binary != "" {
+			// A signature that more bytes could still override stays
+			// provisional for a prefix, with the same format.
+			expected := first
+			if _, _, needMore := binaryFormatState(data); needMore {
+				expected.Reason = ReasonNeedMore
+			}
+			if prefix != expected {
+				t.Fatalf("binary signature changed for prefix: %#v, complete: %#v", prefix, first)
+			}
 		}
 	})
 }
@@ -128,6 +142,10 @@ func FuzzDetectPrefix(f *testing.F) {
 		[]byte("PK\x03"),
 		[]byte("\x89PNG\r\n"),
 		[]byte("\x89PNG\r\n\x1a\n"),
+		[]byte("ADB"),
+		[]byte("ADBc\x01"),
+		[]byte(adbDeflatePackage),
+		makeNamedTAR(f, "ADBdriver/README", tar.FormatUSTAR)[:sniffLength-1],
 		[]byte("<svg>"),
 		[]byte(`{"schemaVersion":2}`),
 		[]byte(`{"truncated"`),

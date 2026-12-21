@@ -169,6 +169,9 @@ func TestDetectAllocations(t *testing.T) {
 		[]byte(`{"schemaVersion":2}`),
 		[]byte("\xff\xfeh\x00i\x00"),
 		[]byte("\x89PNG\r\n\x1a\n"),
+		[]byte(adbDeflatePackage),
+		[]byte("ADBc\x02\x03"),
+		[]byte("ADBc\x01"),
 		makeNativePHAR(pharTestStub, "", nil, pharTestEntry{name: "file", content: []byte("data")}),
 	}
 	for _, input := range inputs {

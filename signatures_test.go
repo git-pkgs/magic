@@ -26,6 +26,8 @@ func TestBinaryFormatRegistry(t *testing.T) {
 		{name: "TAR archive", input: tarData, format: FormatTAR, mime: mimeTAR},
 		{name: "GNU TAR archive", input: gnuTARData, format: FormatTAR, mime: mimeTAR},
 		{name: "signed checksum TAR archive", input: signedTARData, format: FormatTAR, mime: mimeTAR},
+		{name: "TAR with ADB.md first", input: makeNamedTAR(t, "ADB.md", tar.FormatUSTAR), format: FormatTAR, mime: mimeTAR},
+		{name: "TAR with ADBd first", input: makeNamedTAR(t, "ADBdriver/README", tar.FormatUSTAR), format: FormatTAR, mime: mimeTAR},
 		{name: "gzip stream", input: []byte("\x1f\x8b\x08"), format: FormatGZIP, mime: mimeGZIP},
 		{name: "bzip2 stream", input: []byte("BZh9"), format: FormatBZIP2, mime: mimeBZIP2},
 		{name: "xz stream", input: []byte("\xfd7zXZ\x00"), format: FormatXZ, mime: mimeXZ},
@@ -47,6 +49,13 @@ func TestBinaryFormatRegistry(t *testing.T) {
 		{name: "ar archive", input: []byte("!<arch>\n"), format: FormatAR, mime: mimeAR},
 		{name: "PE executable", input: makePE(0x40), format: FormatPE, mime: mimePE},
 		{name: "PE at sniff boundary", input: makePE(sniffLength - peSignatureLen), format: FormatPE, mime: mimePE},
+		{name: "ADB uncompressed index", input: []byte("ADB.indx\x01\x00\x00\x00"), format: FormatADB, mime: mimeADB},
+		{name: "ADB unknown schema", input: []byte("ADB.zzzz"), format: FormatADB, mime: mimeADB},
+		{name: "ADB deflate", input: []byte("ADBd"), format: FormatADB, mime: mimeADB},
+		{name: "ADB deflate package", input: []byte(adbDeflatePackage), format: FormatADB, mime: mimeADB},
+		{name: "ADB explicit none", input: []byte("ADBc\x00\x01"), format: FormatADB, mime: mimeADB},
+		{name: "ADB explicit deflate", input: []byte("ADBc\x01\x09"), format: FormatADB, mime: mimeADB},
+		{name: "ADB explicit zstd", input: []byte("ADBc\x02\x16"), format: FormatADB, mime: mimeADB},
 	}
 
 	for _, test := range tests {
@@ -122,6 +131,9 @@ func TestTruncatedBinarySignaturesDoNotMatch(t *testing.T) {
 		{name: "Mach-O 64 LE", signature: []byte("\xcf\xfa\xed\xfe"), format: FormatMachO},
 		{name: "WASM module", signature: []byte("\x00asm"), format: FormatWASM},
 		{name: "ar archive", signature: []byte("!<arch>\n"), format: FormatAR},
+		{name: "ADB uncompressed", signature: []byte("ADB."), format: FormatADB},
+		{name: "ADB deflate", signature: []byte("ADBd"), format: FormatADB},
+		{name: "ADB explicit compression", signature: []byte("ADBc\x02\x03"), format: FormatADB},
 	}
 
 	for _, test := range tests {
@@ -137,6 +149,85 @@ func TestTruncatedBinarySignaturesDoNotMatch(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// adbDeflatePackage is the first 16 bytes of OpenWrt's unzip-6.0-r9.apk, an
+// APK v3 package.
+const adbDeflatePackage = "ADBd\xec\xbd\x0b\x78\x14\x45\xb6\x00\xdc\x3d\x8f\x64"
+
+func TestADBHeaders(t *testing.T) {
+	t.Parallel()
+
+	adb := Result{Kind: KindBinary, MIME: mimeADB, Format: FormatADB}
+	provisional := Result{Kind: KindBinary, MIME: mimeADB, Format: FormatADB, Reason: ReasonNeedMore}
+	for _, input := range []string{"ADB.", "ADBd", "ADBc\x00\x00", "ADBc\x02\xff", adbDeflatePackage} {
+		assertResult(t, Detect([]byte(input)), adb)
+		// More bytes could still complete a TAR header whose first entry
+		// name starts with these bytes.
+		assertResult(t, DetectPrefix([]byte(input)), provisional)
+		// A byte at the TAR magic offset that is not ustar settles it, as
+		// does a whole header's worth of bytes.
+		ruledOut := append([]byte(input), make([]byte, tarMagicOffset+1-len(input))...)
+		assertResult(t, DetectPrefix(ruledOut), adb)
+		full := append([]byte(input), bytes.Repeat([]byte("u"), sniffLength-len(input))...)
+		assertResult(t, DetectPrefix(full), adb)
+	}
+
+	// A TAR whose first entry is named like an ADB header is TAR once its
+	// header is complete. Before that it is ADB only provisionally.
+	named := makeNamedTAR(t, "ADB.md", tar.FormatUSTAR)
+	assertResult(t, DetectPrefix(named[:tarMagicEnd]), provisional)
+	assertResult(t, DetectPrefix(named[:sniffLength-1]), provisional)
+	gnu := makeNamedTAR(t, "ADB.md", tar.FormatGNU)
+	assertResult(t, DetectPrefix(gnu[:sniffLength-1]), provisional)
+
+	// A whole header that fails the TAR checksum settles ADB even with the
+	// TAR magic in place.
+	badChecksum := bytes.Clone(named[:sniffLength])
+	badChecksum[sniffLength-1] = 'x'
+	assertResult(t, DetectPrefix(badChecksum), adb)
+	assertResult(t, DetectPrefix(named), Result{Kind: KindBinary, MIME: mimeTAR, Format: FormatTAR})
+
+	for _, input := range []string{"A", "AD", "ADB", "ADBc", "ADBc\x00", "ADBc\x01", "ADBc\x02"} {
+		if got := DetectPrefix([]byte(input)); got.Reason != ReasonNeedMore || got.Format == FormatADB {
+			t.Errorf("DetectPrefix(%q) = %#v, want need-more without ADB", input, got)
+		}
+		if got := Detect([]byte(input)); got.Format == FormatADB {
+			t.Errorf("Detect(%q) matched truncated ADB: %#v", input, got)
+		}
+	}
+
+	for _, input := range []string{
+		"ADBx",
+		"ADB\x00",
+		"ADC.",
+		"ABBd",
+		"BDBc\x01\x01",
+		"adb.",
+		"Adbd",
+		"ADBC\x01\x01",
+		"ADBc\x03\x01",
+		"ADBc\xff\x01",
+		"ADBc\x03",
+		" ADB.indx",
+		"\x00ADBd",
+		"xxADBc\x01\x01",
+	} {
+		if got := Detect([]byte(input)); got.Format == FormatADB {
+			t.Errorf("Detect(%q) = %#v, want non-ADB", input, got)
+		}
+		if got := DetectPrefix([]byte(input)); got.Format == FormatADB {
+			t.Errorf("DetectPrefix(%q) = %#v, want non-ADB", input, got)
+		}
+	}
+
+	// APK v2 packages are gzip streams and Android packages are ZIP archives.
+	if got := Detect([]byte("\x1f\x8b\x08\x00")); got.Format != FormatGZIP {
+		t.Errorf("APK v2 = %#v, want gzip", got)
+	}
+	if got := Detect([]byte("PK\x03\x04AndroidManifest.xml")); got.Format != FormatZIP {
+		t.Errorf("Android APK = %#v, want zip", got)
 	}
 }
 
@@ -344,11 +435,16 @@ func makeTAR(t testing.TB) []byte {
 
 func makeTARWithFormat(t testing.TB, format tar.Format) []byte {
 	t.Helper()
+	return makeNamedTAR(t, "file.txt", format)
+}
+
+func makeNamedTAR(t testing.TB, name string, format tar.Format) []byte {
+	t.Helper()
 
 	var buffer bytes.Buffer
 	writer := tar.NewWriter(&buffer)
 	err := writer.WriteHeader(&tar.Header{
-		Name:   "file.txt",
+		Name:   name,
 		Mode:   0o600,
 		Size:   1,
 		Format: format,

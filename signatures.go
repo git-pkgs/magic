@@ -35,6 +35,13 @@ const (
 	machOFatArchLimit = 40
 	classHeaderLen    = 10
 	classMinMajor     = 45
+
+	// An ADBc magic is followed by a compression algorithm byte and a level
+	// byte. adbMaxAlgorithm is the highest algorithm apk-tools defines: none,
+	// deflate or zstd.
+	adbMagicLen      = 4
+	adbCompressedLen = 6
+	adbMaxAlgorithm  = 2
 )
 
 var htmlSignatures = [...]string{
@@ -106,6 +113,10 @@ func binaryFormatState(data []byte) (format, mime string, needMore bool) {
 		return FormatPE, mimePE, false
 	case validTARHeader(data):
 		return FormatTAR, mimeTAR, false
+	case adbHeader(data):
+		// A TAR whose first entry name starts with an ADB header stays TAR,
+		// so ADB is provisional while a TAR header could still complete.
+		return FormatADB, mimeADB, tarHeaderPossible(data)
 	default:
 		switch nativePHAR(data) {
 		case pharValid:
@@ -115,6 +126,21 @@ func binaryFormatState(data []byte) (format, mime string, needMore bool) {
 		default:
 			return "", "", false
 		}
+	}
+}
+
+// adbHeader matches the outer headers apk-tools' adb_decompress accepts.
+func adbHeader(data []byte) bool {
+	if len(data) < adbMagicLen || !hasPrefix(data, "ADB") {
+		return false
+	}
+	switch data[adbMagicLen-1] {
+	case '.', 'd':
+		return true
+	case 'c':
+		return len(data) >= adbCompressedLen && data[adbMagicLen] <= adbMaxAlgorithm
+	default:
+		return false
 	}
 }
 
@@ -217,6 +243,22 @@ func asciiInsensitiveTagPrefix(data []byte, signature string) bool {
 		}
 	}
 	return isTagTerminator(data[len(signature)])
+}
+
+// tarHeaderPossible reports whether more bytes could make a prefix a valid
+// TAR header: it is shorter than a header and has no byte ruling out the magic.
+func tarHeaderPossible(data []byte) bool {
+	if len(data) >= sniffLength {
+		return false
+	}
+	for index := tarMagicOffset; index < min(len(data), tarMagicEnd); index++ {
+		value := data[index]
+		if (index < tarMagicEnd-1 && value != "ustar"[index-tarMagicOffset]) ||
+			(index == tarMagicEnd-1 && value != 0 && value != ' ') {
+			return false
+		}
+	}
+	return true
 }
 
 func validTARHeader(data []byte) bool {
