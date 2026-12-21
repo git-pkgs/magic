@@ -138,11 +138,15 @@ func DetectWithOptions(data []byte, options Options) Result {
 func detect(data []byte, options Options) Result {
 	format, mime, binaryNeedsMore := binaryFormatState(data)
 	if format != "" {
-		return Result{
+		result := Result{
 			Kind:   KindBinary,
 			MIME:   mime,
 			Format: format,
 		}
+		if options.Prefix && binaryNeedsMore {
+			result.Reason = ReasonNeedMore
+		}
+		return result
 	}
 
 	format, mime = textFormat(data)

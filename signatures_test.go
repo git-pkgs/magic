@@ -26,6 +26,8 @@ func TestBinaryFormatRegistry(t *testing.T) {
 		{name: "TAR archive", input: tarData, format: FormatTAR, mime: mimeTAR},
 		{name: "GNU TAR archive", input: gnuTARData, format: FormatTAR, mime: mimeTAR},
 		{name: "signed checksum TAR archive", input: signedTARData, format: FormatTAR, mime: mimeTAR},
+		{name: "TAR with ADB.md first", input: makeNamedTAR(t, "ADB.md", tar.FormatUSTAR), format: FormatTAR, mime: mimeTAR},
+		{name: "TAR with ADBd first", input: makeNamedTAR(t, "ADBdriver/README", tar.FormatUSTAR), format: FormatTAR, mime: mimeTAR},
 		{name: "gzip stream", input: []byte("\x1f\x8b\x08"), format: FormatGZIP, mime: mimeGZIP},
 		{name: "bzip2 stream", input: []byte("BZh9"), format: FormatBZIP2, mime: mimeBZIP2},
 		{name: "xz stream", input: []byte("\xfd7zXZ\x00"), format: FormatXZ, mime: mimeXZ},
@@ -157,10 +159,35 @@ const adbDeflatePackage = "ADBd\xec\xbd\x0b\x78\x14\x45\xb6\x00\xdc\x3d\x8f\x64"
 func TestADBHeaders(t *testing.T) {
 	t.Parallel()
 
+	adb := Result{Kind: KindBinary, MIME: mimeADB, Format: FormatADB}
+	provisional := Result{Kind: KindBinary, MIME: mimeADB, Format: FormatADB, Reason: ReasonNeedMore}
 	for _, input := range []string{"ADB.", "ADBd", "ADBc\x00\x00", "ADBc\x02\xff", adbDeflatePackage} {
-		got := DetectPrefix([]byte(input))
-		assertResult(t, got, Result{Kind: KindBinary, MIME: mimeADB, Format: FormatADB})
+		assertResult(t, Detect([]byte(input)), adb)
+		// More bytes could still complete a TAR header whose first entry
+		// name starts with these bytes.
+		assertResult(t, DetectPrefix([]byte(input)), provisional)
+		// A byte at the TAR magic offset that is not ustar settles it, as
+		// does a whole header's worth of bytes.
+		ruledOut := append([]byte(input), make([]byte, tarMagicOffset+1-len(input))...)
+		assertResult(t, DetectPrefix(ruledOut), adb)
+		full := append([]byte(input), bytes.Repeat([]byte("u"), sniffLength-len(input))...)
+		assertResult(t, DetectPrefix(full), adb)
 	}
+
+	// A TAR whose first entry is named like an ADB header is TAR once its
+	// header is complete. Before that it is ADB only provisionally.
+	named := makeNamedTAR(t, "ADB.md", tar.FormatUSTAR)
+	assertResult(t, DetectPrefix(named[:tarMagicEnd]), provisional)
+	assertResult(t, DetectPrefix(named[:sniffLength-1]), provisional)
+	gnu := makeNamedTAR(t, "ADB.md", tar.FormatGNU)
+	assertResult(t, DetectPrefix(gnu[:sniffLength-1]), provisional)
+
+	// A whole header that fails the TAR checksum settles ADB even with the
+	// TAR magic in place.
+	badChecksum := bytes.Clone(named[:sniffLength])
+	badChecksum[sniffLength-1] = 'x'
+	assertResult(t, DetectPrefix(badChecksum), adb)
+	assertResult(t, DetectPrefix(named), Result{Kind: KindBinary, MIME: mimeTAR, Format: FormatTAR})
 
 	for _, input := range []string{"A", "AD", "ADB", "ADBc", "ADBc\x00", "ADBc\x01", "ADBc\x02"} {
 		if got := DetectPrefix([]byte(input)); got.Reason != ReasonNeedMore || got.Format == FormatADB {
@@ -408,11 +435,16 @@ func makeTAR(t testing.TB) []byte {
 
 func makeTARWithFormat(t testing.TB, format tar.Format) []byte {
 	t.Helper()
+	return makeNamedTAR(t, "file.txt", format)
+}
+
+func makeNamedTAR(t testing.TB, name string, format tar.Format) []byte {
+	t.Helper()
 
 	var buffer bytes.Buffer
 	writer := tar.NewWriter(&buffer)
 	err := writer.WriteHeader(&tar.Header{
-		Name:   "file.txt",
+		Name:   name,
 		Mode:   0o600,
 		Size:   1,
 		Format: format,

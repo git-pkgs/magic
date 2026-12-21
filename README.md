@@ -104,8 +104,11 @@ pool count in the ten-byte header. PE requires the `PE\0\0` signature to be
 reachable within the first 512 bytes. ADB matches the `ADB.` and `ADBd`
 headers plus `ADBc` with a known compression algorithm, reports
 `application/octet-stream` whatever schema it holds and is not decompressed.
-APK v2 packages remain `gzip` while Android packages remain `zip`. A caller can
-combine the result with filename or domain rules when it needs a semantic type.
+A TAR archive whose first entry name starts with an ADB header remains `tar`, so
+a prefix shorter than 512 bytes reports ADB with `ReasonNeedMore` until bytes
+at the TAR magic offset rule a TAR header out. APK v2 packages remain `gzip`
+while Android packages remain `zip`. A caller can combine the result with
+filename or domain rules when it needs a semantic type.
 
 Text accepts valid UTF-8 and BOM-marked UTF-16 or UTF-32. Tab, line feed, form feed,
 carriage return, and escape are the permitted C0 controls. Other C0 controls
