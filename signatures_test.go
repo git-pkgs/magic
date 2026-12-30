@@ -49,9 +49,8 @@ func TestBinaryFormatRegistry(t *testing.T) {
 		{name: "ar archive", input: []byte("!<arch>\n"), format: FormatAR, mime: mimeAR},
 		{name: "PE executable", input: makePE(0x40), format: FormatPE, mime: mimePE},
 		{name: "PE at sniff boundary", input: makePE(sniffLength - peSignatureLen), format: FormatPE, mime: mimePE},
-		{name: "ADB uncompressed index", input: []byte("ADB.indx\x01\x00\x00\x00"), format: FormatADB, mime: mimeADB},
-		{name: "ADB unknown schema", input: []byte("ADB.zzzz"), format: FormatADB, mime: mimeADB},
-		{name: "ADB deflate", input: []byte("ADBd"), format: FormatADB, mime: mimeADB},
+		{name: "ADB uncompressed index", input: []byte(adbIndex), format: FormatADB, mime: mimeADB},
+		{name: "ADB unknown schema", input: []byte("ADB.zzzz" + adbFirstBlock), format: FormatADB, mime: mimeADB},
 		{name: "ADB deflate package", input: []byte(adbDeflatePackage), format: FormatADB, mime: mimeADB},
 		{name: "ADB explicit none", input: []byte("ADBc\x00\x01"), format: FormatADB, mime: mimeADB},
 		{name: "ADB explicit deflate", input: []byte("ADBc\x01\x09"), format: FormatADB, mime: mimeADB},
@@ -152,6 +151,13 @@ func TestTruncatedBinarySignaturesDoNotMatch(t *testing.T) {
 	}
 }
 
+// adbFirstBlock is an ADB block header with a 12-byte payload that starts
+// with the zero adb_compat_ver byte, as apk-tools requires.
+const adbFirstBlock = "\x0c\x00\x00\x00" + "\x00\x00\x00\x00\x00\x00\x00\x00"
+
+// adbIndex is an uncompressed APK v3 index header: magic, schema, first block.
+const adbIndex = "ADB.indx" + adbFirstBlock
+
 // adbDeflatePackage is the first 16 bytes of OpenWrt's unzip-6.0-r9.apk, an
 // APK v3 package.
 const adbDeflatePackage = "ADBd\xec\xbd\x0b\x78\x14\x45\xb6\x00\xdc\x3d\x8f\x64"
@@ -161,7 +167,7 @@ func TestADBHeaders(t *testing.T) {
 
 	adb := Result{Kind: KindBinary, MIME: mimeADB, Format: FormatADB}
 	provisional := Result{Kind: KindBinary, MIME: mimeADB, Format: FormatADB, Reason: ReasonNeedMore}
-	for _, input := range []string{"ADB.", "ADBd", "ADBc\x00\x00", "ADBc\x02\xff", adbDeflatePackage} {
+	for _, input := range []string{adbIndex, "ADBc\x00\x00", "ADBc\x02\xff", adbDeflatePackage} {
 		assertResult(t, Detect([]byte(input)), adb)
 		// More bytes could still complete a TAR header whose first entry
 		// name starts with these bytes.
@@ -189,7 +195,7 @@ func TestADBHeaders(t *testing.T) {
 	assertResult(t, DetectPrefix(badChecksum), adb)
 	assertResult(t, DetectPrefix(named), Result{Kind: KindBinary, MIME: mimeTAR, Format: FormatTAR})
 
-	for _, input := range []string{"A", "AD", "ADB", "ADBc", "ADBc\x00", "ADBc\x01", "ADBc\x02"} {
+	for _, input := range []string{"A", "AD", "ADB", "ADB.", "ADBd", "ADBc", "ADBc\x00", "ADBc\x01", "ADBc\x02"} {
 		if got := DetectPrefix([]byte(input)); got.Reason != ReasonNeedMore || got.Format == FormatADB {
 			t.Errorf("DetectPrefix(%q) = %#v, want need-more without ADB", input, got)
 		}
@@ -481,4 +487,89 @@ func makeSignedChecksumTAR(t testing.TB) []byte {
 	}
 	copy(header[tarChecksumFrom:tarChecksumTo], checksum)
 	return data
+}
+
+func TestADBLookalikeText(t *testing.T) {
+	t.Parallel()
+
+	for _, text := range []string{
+		"ADB.md\n======\n\nNotes on the Android Debug Bridge.\n",
+		"ADBd is the daemon that runs on the device.\n",
+		"ADB.txt lists the debug bridge flags.",
+		"ADBd",
+		"ADB.",
+	} {
+		for _, input := range []string{text, text + string(bytes.Repeat([]byte("x"), 128<<10))} {
+			got := Detect([]byte(input))
+			if got.Kind != KindText || got.Format != FormatText {
+				t.Errorf("Detect(%.20q) = %#v, want text", input, got)
+			}
+			got = DetectPrefix([]byte(input))
+			if got.Kind != KindText || got.Format != FormatText || got.Reason != ReasonNeedMore {
+				t.Errorf("DetectPrefix(%.20q) = %#v, want need-more text", input, got)
+			}
+		}
+	}
+}
+
+func TestADBPlainHeaderNeedsTheFirstBlock(t *testing.T) {
+	t.Parallel()
+
+	// The first block must be an ADB block (top two type bits of byte 11 zero)
+	// whose payload starts with a zero adb_compat_ver byte (byte 12).
+	for _, test := range []struct {
+		name  string
+		input string
+		adb   bool
+	}{
+		{name: "real header", input: adbIndex, adb: true},
+		{name: "real header with a large first block", input: "ADB.indx\x00\x00\x00\x3f\x00", adb: true},
+		{name: "non-zero compat version", input: "ADB.indx\x0c\x00\x00\x00\x01"},
+		{name: "signature block first", input: "ADB.indx\x0c\x00\x00\x40\x00"},
+		{name: "extended block first", input: "ADB.indx\x0c\x00\x00\xc0\x00"},
+		{name: "prose after the schema", input: "ADB.md\n======\n\nNotes"},
+	} {
+		got := Detect([]byte(test.input))
+		if (got.Format == FormatADB) != test.adb {
+			t.Errorf("%s: Detect = %#v, want ADB %v", test.name, got, test.adb)
+		}
+	}
+
+	// Until byte 12 arrives the prefix could still become ADB.
+	for length := adbMagicLen; length < adbPlainLen; length++ {
+		got := DetectPrefix([]byte(adbIndex[:length]))
+		if got.Reason != ReasonNeedMore || got.Format == FormatADB {
+			t.Errorf("DetectPrefix(%q) = %#v, want need-more without ADB", adbIndex[:length], got)
+		}
+	}
+}
+
+func TestADBDeflateHeaderNeedsANonTextStream(t *testing.T) {
+	t.Parallel()
+
+	// Text that valid UTF-8 can express does not make a deflate stream, so the
+	// magic stays prose until the stream shows a control or a malformed byte.
+	for _, input := range []string{
+		"ADBd" + "caf\xc3\xa9 and more prose, long enough to leave the probe window",
+		"ADBd" + "\xe2\x82\xac\xe2\x82\xac\xe2\x82\xac\xe2\x82\xac\xe2\x82\xac\xe2\x82\xac\xe2\x82\xac\xe2\x82\xac\xe2\x82\xac\xe2\x82\xac",
+	} {
+		if got := Detect([]byte(input)); got.Format == FormatADB {
+			t.Errorf("Detect(%.24q) = %#v, want non-ADB", input, got)
+		}
+	}
+	for _, input := range []string{
+		"ADBd\x00",
+		"ADBd\xff",
+		"ADBd\x1f\x8b",
+		"ADBdprose then a NUL\x00",
+	} {
+		if got := Detect([]byte(input)); got.Format != FormatADB {
+			t.Errorf("Detect(%q) = %#v, want ADB", input, got)
+		}
+	}
+
+	// A code point cut at the end of a prefix is not malformed text yet.
+	if got := DetectPrefix([]byte("ADBd\xe2\x82")); got.Format == FormatADB || got.Reason != ReasonNeedMore {
+		t.Errorf("DetectPrefix(split code point) = %#v, want need-more without ADB", got)
+	}
 }

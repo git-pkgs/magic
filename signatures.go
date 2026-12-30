@@ -42,6 +42,19 @@ const (
 	adbMagicLen      = 4
 	adbCompressedLen = 6
 	adbMaxAlgorithm  = 2
+
+	// An uncompressed ADB file is the ADB. magic, a four-byte schema, then
+	// blocks. apk-tools requires the first block to be an ADB block, whose
+	// type_size word has type 0 in its top two bits (byte 11), and whose
+	// payload starts with a zero adb_compat_ver byte (byte 12). Text never
+	// contains that NUL.
+	adbBlockTypeAt = 11
+	adbCompatVerAt = 12
+	adbPlainLen    = 13
+
+	// ADBd is followed by a raw deflate stream. adbDeflateProbeLen is how many
+	// of its bytes are checked for something text cannot contain.
+	adbDeflateProbeLen = 32
 )
 
 var htmlSignatures = [...]string{
@@ -129,19 +142,37 @@ func binaryFormatState(data []byte) (format, mime string, needMore bool) {
 	}
 }
 
-// adbHeader matches the outer headers apk-tools' adb_decompress accepts.
+// adbHeader matches the outer headers apk-tools' adb_decompress accepts. The
+// ADB. and ADBd magics are also how prose can start, so they count only once
+// the bytes after them show a file.
 func adbHeader(data []byte) bool {
 	if len(data) < adbMagicLen || !hasPrefix(data, "ADB") {
 		return false
 	}
 	switch data[adbMagicLen-1] {
-	case '.', 'd':
-		return true
+	case '.':
+		return len(data) >= adbPlainLen &&
+			data[adbBlockTypeAt]&0xc0 == 0 &&
+			data[adbCompatVerAt] == 0
+	case 'd':
+		return adbDeflateStream(data[adbMagicLen:])
 	case 'c':
 		return len(data) >= adbCompressedLen && data[adbMagicLen] <= adbMaxAlgorithm
 	default:
 		return false
 	}
+}
+
+// adbDeflateStream reports whether the start of the deflate stream holds a
+// control character or malformed UTF-8, which a random stream does within a
+// few bytes and prose does not. A code point cut at the probe's end is allowed.
+func adbDeflateStream(stream []byte) bool {
+	if len(stream) == 0 {
+		return false
+	}
+	var validator TextValidator
+	_, _ = validator.Write(stream[:min(len(stream), adbDeflateProbeLen)])
+	return validator.Result(Options{Prefix: true}).Kind != KindText
 }
 
 func javaClassHeader(data []byte) bool {
