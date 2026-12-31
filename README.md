@@ -101,9 +101,12 @@ NuGet remain `zip`, and compressed payloads are not opened. A `CA FE BA BE`
 prefix is reported as Mach-O only when the following architecture count is
 plausible. Java class detection checks the major version and a nonzero constant
 pool count in the ten-byte header. PE requires the `PE\0\0` signature to be
-reachable within the first 512 bytes. ADB matches the `ADB.` and `ADBd`
-headers plus `ADBc` with a known compression algorithm, reports
-`application/octet-stream` whatever schema it holds and is not decompressed.
+reachable within the first 512 bytes. ADB matches `ADBc` with a known
+compression algorithm, `ADB.` once the first block header and its zero
+`adb_compat_ver` byte are present, and `ADBd` once the start of the deflate
+stream holds a control character or malformed UTF-8, so a README that opens
+with `ADB.` or `ADBd` stays text. It reports `application/octet-stream`
+whatever schema it holds and is not decompressed.
 A TAR archive whose first entry name starts with an ADB header remains `tar`, so
 a prefix shorter than 512 bytes reports ADB with `ReasonNeedMore` until bytes
 at the TAR magic offset rule a TAR header out. APK v2 packages remain `gzip`
