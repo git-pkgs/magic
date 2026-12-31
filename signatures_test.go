@@ -515,8 +515,6 @@ func TestADBLookalikeText(t *testing.T) {
 func TestADBPlainHeaderNeedsTheFirstBlock(t *testing.T) {
 	t.Parallel()
 
-	// The first block must be an ADB block (top two type bits of byte 11 zero)
-	// whose payload starts with a zero adb_compat_ver byte (byte 12).
 	for _, test := range []struct {
 		name  string
 		input string

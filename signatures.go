@@ -43,17 +43,11 @@ const (
 	adbCompressedLen = 6
 	adbMaxAlgorithm  = 2
 
-	// An uncompressed ADB file is the ADB. magic, a four-byte schema, then
-	// blocks. apk-tools requires the first block to be an ADB block, whose
-	// type_size word has type 0 in its top two bits (byte 11), and whose
-	// payload starts with a zero adb_compat_ver byte (byte 12). Text never
-	// contains that NUL.
+	// ADB. magic, four-byte schema, block header, then adb_compat_ver at byte 12.
 	adbBlockTypeAt = 11
 	adbCompatVerAt = 12
 	adbPlainLen    = 13
 
-	// ADBd is followed by a raw deflate stream. adbDeflateProbeLen is how many
-	// of its bytes are checked for something text cannot contain.
 	adbDeflateProbeLen = 32
 )
 
@@ -142,9 +136,7 @@ func binaryFormatState(data []byte) (format, mime string, needMore bool) {
 	}
 }
 
-// adbHeader matches the outer headers apk-tools' adb_decompress accepts. The
-// ADB. and ADBd magics are also how prose can start, so they count only once
-// the bytes after them show a file.
+// adbHeader matches the outer headers apk-tools' adb_decompress accepts.
 func adbHeader(data []byte) bool {
 	if len(data) < adbMagicLen || !hasPrefix(data, "ADB") {
 		return false
